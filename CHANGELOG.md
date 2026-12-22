@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1] - 2026-12-22
+
+### Fixed
+- Security: a network rule that denied loopback (`127.0.0.0/8`, `::1/128`) could be bypassed by connecting to the unspecified address (`0.0.0.0`, `::`, `::ffff:0.0.0.0`), which Linux, Darwin and the BSDs route to the local host. The decoder now turns these into `127.0.0.1` and `::1` before rules run, so rules and the audit trail see the real destination. The `windows` ABI is unchanged (Winsock rejects such a connect).
+- The `linux` ABI denied a 24-byte `sockaddr_in6` (RFC 2133 layout, no `sin6_scope_id`) as `unsupported_address` although the Linux kernel accepts it; it is now decoded. Other ABIs still require 28 bytes.
+- The CLI version test compared against a hard-coded version string; it now uses `interceptor.version`.
+
+### Added
+- Tests for both fixes in Zig (46 tests) and in `tests/abi_test.c` (60 checks).
+- README note that the library exports decision functions and does not define the libc symbols itself.
+
 ## [0.2.0] - 2026-11-20
 
 ### Added

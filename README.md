@@ -11,6 +11,8 @@ A single-source tracing harness and deterministic mocking runtime that injects b
 - Outbound Network Quarantine: Blocks rogue external socket connection attempts while auditing destination endpoints.
 - First-Class C Interop: Built using Zig's native C calling convention (`export fn`), compiling seamlessly to dynamic shared libraries across Linux, macOS, and Windows.
 
+The library exports the `stibnite_intercept_*` decision functions listed below. It does not itself define `open`, `openat`, `connect` or `clock_gettime`, so a preloaded shim (or the host program) has to call these functions from its own wrappers.
+
 ## Exported C-ABI Interface
 
 ```c
@@ -50,7 +52,12 @@ zig build test
 zig build -Doptimize=ReleaseFast
 ```
 
-`zig build test` runs 44 Zig tests (unit, property, differential and fuzz-style) and then `tests/abi_test.c`. That C program links against the built shared library and checks every export (54 checks) using the host's own `fcntl.h` and `sockaddr` structures.
+`zig build test` runs 46 Zig tests (unit, property, differential and fuzz-style) and then `tests/abi_test.c`. That C program links against the built shared library and checks every export (60 checks) using the host's own `fcntl.h` and `sockaddr` structures.
+
+## 0.2.1: Network Rules See the Real Destination
+
+- connect(2) to the unspecified address reaches the local host on Linux, Darwin and the BSDs (the kernel substitutes loopback or a local address). In 0.2.0 a rule such as `net deny 127.0.0.0/8` could be bypassed by connecting to `0.0.0.0`, `::` or `::ffff:0.0.0.0` instead. These destinations are now judged and audited as `127.0.0.1` and `::1`. The `windows` ABI is unchanged, because Winsock refuses such a connect with `WSAEADDRNOTAVAIL`.
+- The `linux` ABI accepts a 24-byte `sockaddr_in6` (the RFC 2133 layout without `sin6_scope_id`), which the Linux kernel also accepts. 0.2.0 denied it as `unsupported_address`. The other ABIs still require 28 bytes.
 
 ## 0.2.0: Policy Engine, Audit Trail and `eval`
 
@@ -64,7 +71,7 @@ zig build -Doptimize=ReleaseFast
 ### Network rules
 
 - `stibnite_intercept_connect_addr` decodes the raw `struct sockaddr` for Linux, Darwin, FreeBSD, OpenBSD/NetBSD and Windows layouts. It supports AF_INET, AF_INET6 and AF_UNIX (including Linux abstract sockets). The decoder checks against the caller's `addrlen` and never trusts `sa_len`.
-- IPv4-mapped IPv6 destinations (`::ffff:a.b.c.d`) are normalized to IPv4, so a dual-stack socket cannot bypass an IPv4 rule.
+- IPv4-mapped IPv6 destinations (`::ffff:a.b.c.d`) are normalized to IPv4, so a dual-stack socket cannot bypass an IPv4 rule. Since 0.2.1, `0.0.0.0` and `::` are judged as `127.0.0.1` and `::1` (except for the `windows` ABI).
 - Rule syntax: `10.0.0.0/8`, `::1/128@8080`, `*@53` (any IP on port 53) or `unix`. Prefixes with host bits set (`10.1.0.0/8`) are rejected as ambiguous. The last matching rule wins, and the `block_net` switch is the fallback.
 
 ### Audit trail

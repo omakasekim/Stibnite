@@ -298,5 +298,5 @@ test "CLI eval reports usage errors" {
     try std.testing.expectEqual(@as(u8, 1), (try runCli(&.{ "eval", "--policy", "/nonexistent/p", "--trace", "/nonexistent/t" }, &ob, &eb)).code);
     try std.testing.expectEqual(@as(u8, 1), (try runCli(&.{"bogus"}, &ob, &eb)).code);
     const v = try runCli(&.{"version"}, &ob, &eb);
-    try std.testing.expectEqualStrings("stibnite 0.2.0\n", v.out);
+    try std.testing.expectEqualStrings("stibnite " ++ interceptor.version ++ "\n", v.out);
 }

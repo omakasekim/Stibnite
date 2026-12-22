@@ -22,12 +22,18 @@ pub const SockAbi = struct {
     af_unix: u16 = 1,
     af_inet: u16 = 2,
     af_inet6: u16,
+    /// Smallest sockaddr_in6 the kernel accepts. Linux still takes the 24-byte
+    /// RFC 2133 layout without `sin6_scope_id`; the others need all 28 bytes.
+    in6_min_len: usize = sockaddr_in6_size,
+    /// connect(2) to 0.0.0.0 or :: reaches the local host (Linux and the BSDs).
+    /// Winsock rejects it with WSAEADDRNOTAVAIL instead.
+    unspecified_is_loopback: bool = true,
 
-    pub const linux: SockAbi = .{ .name = "linux", .len_prefix = false, .af_inet6 = 10 };
+    pub const linux: SockAbi = .{ .name = "linux", .len_prefix = false, .af_inet6 = 10, .in6_min_len = 24 };
     pub const darwin: SockAbi = .{ .name = "darwin", .len_prefix = true, .af_inet6 = 30 };
     pub const freebsd: SockAbi = .{ .name = "freebsd", .len_prefix = true, .af_inet6 = 28 };
     pub const openbsd: SockAbi = .{ .name = "openbsd", .len_prefix = true, .af_inet6 = 24 };
-    pub const windows: SockAbi = .{ .name = "windows", .len_prefix = false, .af_inet6 = 23 };
+    pub const windows: SockAbi = .{ .name = "windows", .len_prefix = false, .af_inet6 = 23, .unspecified_is_loopback = false };
 
     pub const native: SockAbi = switch (builtin.os.tag) {
         .linux => linux,
@@ -85,22 +91,27 @@ const v4_mapped_prefix = [12]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff };
 
 /// Decode a raw `struct sockaddr` as passed to connect(2). Lengths are checked
 /// against `bytes.len` (the caller's addrlen), never trusted from the
-/// BSD `sa_len` byte. IPv4-mapped IPv6 destinations (::ffff:a.b.c.d) are
-/// normalised to IPv4 so that IPv4 deny rules cannot be bypassed through a
-/// dual-stack socket.
+/// BSD `sa_len` byte. The result is the destination the kernel actually
+/// connects to, so rules cannot be sidestepped by an alternative spelling:
+/// IPv4-mapped IPv6 destinations (::ffff:a.b.c.d) are normalised to IPv4, and
+/// on ABIs where connect(2) to the unspecified address reaches the local host
+/// (Linux, Darwin, the BSDs), 0.0.0.0 becomes 127.0.0.1 and :: becomes ::1.
 pub fn decodeSockaddr(abi: SockAbi, bytes: []const u8) DecodeError!Endpoint {
     if (bytes.len < 2) return error.Truncated;
     const family: u16 = if (abi.len_prefix) bytes[1] else std.mem.readInt(u16, bytes[0..2], native_endian);
     if (family == abi.af_inet) {
         if (bytes.len < sockaddr_in_size) return error.Truncated;
-        return .{ .ip4 = .{ .addr = bytes[4..8].*, .port = std.mem.readInt(u16, bytes[2..4], .big) } };
+        return normalizeIp4(abi, bytes[4..8].*, std.mem.readInt(u16, bytes[2..4], .big));
     }
     if (family == abi.af_inet6) {
-        if (bytes.len < sockaddr_in6_size) return error.Truncated;
+        if (bytes.len < abi.in6_min_len) return error.Truncated;
         const addr: [16]u8 = bytes[8..24].*;
         const port = std.mem.readInt(u16, bytes[2..4], .big);
-        if (std.mem.eql(u8, addr[0..12], &v4_mapped_prefix)) {
-            return .{ .ip4 = .{ .addr = addr[12..16].*, .port = port } };
+        if (std.mem.eql(u8, addr[0..12], &v4_mapped_prefix)) return normalizeIp4(abi, addr[12..16].*, port);
+        if (abi.unspecified_is_loopback and std.mem.allEqual(u8, &addr, 0)) {
+            var loopback: [16]u8 = @splat(0);
+            loopback[15] = 1;
+            return .{ .ip6 = .{ .addr = loopback, .port = port } };
         }
         return .{ .ip6 = .{ .addr = addr, .port = port } };
     }
@@ -114,6 +125,13 @@ pub fn decodeSockaddr(abi: SockAbi, bytes: []const u8) DecodeError!Endpoint {
         return .{ .unix = .{ .path = raw[0..end], .abstract = false } };
     }
     return error.UnsupportedFamily;
+}
+
+fn normalizeIp4(abi: SockAbi, addr: [4]u8, port: u16) Endpoint {
+    if (abi.unspecified_is_loopback and std.mem.allEqual(u8, &addr, 0)) {
+        return .{ .ip4 = .{ .addr = .{ 127, 0, 0, 1 }, .port = port } };
+    }
+    return .{ .ip4 = .{ .addr = addr, .port = port } };
 }
 
 /// Encode an endpoint as the raw sockaddr bytes `abi` expects. Returns the
@@ -485,4 +503,49 @@ test "prefix comparison property agrees with a bitwise reference" {
 test "endpoint text parser rejects malformed input" {
     const bad = [_][]const u8{ "", "1.2.3.4", "1.2.3.4:", "1.2.3.4:99999", "[::1:80", "::1:80", "unix:", "host.example:80" };
     for (bad) |b| try testing.expectError(error.InvalidEndpoint, parseEndpoint(b));
+}
+
+test "unspecified destinations are judged as loopback, where the kernel sends them" {
+    // Linux and the BSDs route connect(2) to 0.0.0.0 or :: to the local host,
+    // so a rule that denies loopback must also cover them.
+    var rules = NetRules{};
+    _ = try rules.add(try parseNetRule("*", .allow));
+    _ = try rules.add(try parseNetRule("127.0.0.0/8", .deny));
+    _ = try rules.add(try parseNetRule("::1/128", .deny));
+    var raw: [32]u8 = undefined;
+    var fmt_buf: [64]u8 = undefined;
+    for (all_abis) |abi| {
+        for ([_][]const u8{ "0.0.0.0:5432", "[::]:5432", "[::ffff:0.0.0.0]:5432" }) |text| {
+            const n = try encodeSockaddr(abi, try parseEndpoint(text), &raw);
+            const ep = try decodeSockaddr(abi, raw[0..n]);
+            if (!abi.unspecified_is_loopback) {
+                // Winsock refuses the connect itself; the address is reported as given.
+                const shown = fmtEndpoint(ep, &fmt_buf);
+                try testing.expect(std.mem.eql(u8, shown, "0.0.0.0:5432") or std.mem.eql(u8, shown, "[::]:5432"));
+                continue;
+            }
+            try testing.expectEqual(Effect.deny, rules.evaluate(ep).?.effect);
+            const shown = fmtEndpoint(ep, &fmt_buf);
+            try testing.expect(std.mem.eql(u8, shown, "127.0.0.1:5432") or std.mem.eql(u8, shown, "[::1]:5432"));
+        }
+    }
+    // Ordinary destinations are untouched.
+    const n = try encodeSockaddr(SockAbi.linux, try parseEndpoint("0.0.0.1:80"), &raw);
+    try testing.expectEqualStrings("0.0.0.1:80", fmtEndpoint(try decodeSockaddr(SockAbi.linux, raw[0..n]), &fmt_buf));
+}
+
+test "Linux accepts the 24-byte RFC 2133 sockaddr_in6, other ABIs do not" {
+    var raw: [32]u8 = undefined;
+    for (all_abis) |abi| {
+        _ = try encodeSockaddr(abi, try parseEndpoint("[2001:db8::7]:443"), &raw);
+        if (abi.len_prefix) raw[0] = 24;
+        const got = decodeSockaddr(abi, raw[0..24]);
+        if (std.mem.eql(u8, abi.name, "linux")) {
+            var fmt_buf: [64]u8 = undefined;
+            try testing.expectEqualStrings("[2001:db8::7]:443", fmtEndpoint(try got, &fmt_buf));
+        } else {
+            try testing.expectError(error.Truncated, got);
+        }
+        try testing.expectError(error.Truncated, decodeSockaddr(abi, raw[0..23]));
+    }
 }

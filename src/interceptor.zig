@@ -7,7 +7,7 @@ pub const pathpolicy = @import("pathpolicy.zig");
 pub const netpolicy = @import("netpolicy.zig");
 pub const audit = @import("audit.zig");
 
-pub const version = "0.2.0";
+pub const version = "0.2.1";
 
 pub const AuditEvent = audit.AuditEvent;
 pub const Reason = audit.Reason;

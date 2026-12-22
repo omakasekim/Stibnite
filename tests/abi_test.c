@@ -49,7 +49,7 @@ static int connect_v6(const char *ip, uint16_t port) {
 }
 
 int main(void) {
-    CHECK(strcmp(stibnite_version(), "0.2.0") == 0);
+    CHECK(strcmp(stibnite_version(), "0.2.1") == 0);
 
     /* 0.1.0 behaviour is unchanged. */
     stibnite_reset();
@@ -136,6 +136,17 @@ int main(void) {
     stibnite_clear_path_rules();
     stibnite_clear_net_rules();
     CHECK(connect_v4("127.0.0.1", 5432) == -1);
+
+    /* The unspecified address reaches the local host, so a loopback deny
+     * rule covers it (added in 0.2.1). */
+    stibnite_configure(0, 0, 10);
+    CHECK(stibnite_add_net_rule("127.0.0.0/8", 0) == 0);
+    CHECK(stibnite_add_net_rule("::1/128", 0) == 1);
+    CHECK(connect_v4("10.0.0.1", 5432) == 0);
+    CHECK(connect_v4("0.0.0.0", 5432) == -1);
+    CHECK(connect_v6("::", 5432) == -1);
+    CHECK(connect_v6("::ffff:0.0.0.0", 5432) == -1);
+    stibnite_clear_net_rules();
     stibnite_reset();
     CHECK(stibnite_get_total_calls() == 0);
 
