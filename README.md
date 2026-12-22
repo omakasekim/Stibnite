@@ -6,12 +6,52 @@ A single-source tracing harness and deterministic mocking runtime that injects b
 
 ## Architecture
 
-- Syscall Boundary Interception: Traps `open`, `openat`, `connect`, and `clock_gettime` to enforce deterministic sandboxing policies and audit kernel boundary crossings.
+- Syscall Boundary Interception: Traps `open`, `openat`, `connect`, and `clock_gettime` (the libc entry points, see the limits below) to enforce deterministic sandboxing policies and audit kernel boundary crossings.
 - Deterministic Time Mocking: Intercepts time queries to advance along a virtual, step-based epoch, eliminating flakiness and race conditions in regression test suites.
 - Outbound Network Quarantine: Blocks rogue external socket connection attempts while auditing destination endpoints.
 - First-Class C Interop: Built using Zig's native C calling convention (`export fn`), compiling seamlessly to dynamic shared libraries across Linux, macOS, and Windows.
 
-The library exports the `stibnite_intercept_*` decision functions listed below. It does not itself define `open`, `openat`, `connect` or `clock_gettime`, so a preloaded shim (or the host program) has to call these functions from its own wrappers.
+`zig build` produces two libraries. `libstibnite_preload` (`.so` / `.dylib`) is the shim you preload: it defines `open`, `openat`, `connect`, `creat`, `fopen` and `clock_gettime` (plus `open64`, `openat64`, `creat64`, `fopen64` and the `_FORTIFY_SOURCE` entry points `__open_2`, `__open64_2`, `__openat_2`, `__openat64_2` on Linux), asks the policy engine, and forwards allowed calls to the real libc function. `libstibnite` exports the same engine as the `stibnite_intercept_*` decision functions below, for programs that want to embed it.
+
+## Running Programs Under the Shim (0.3.0)
+
+```bash
+zig build -Doptimize=ReleaseFast
+
+# Linux
+LD_PRELOAD=$PWD/zig-out/lib/libstibnite_preload.so \
+  STIBNITE_POLICY=examples/ci.policy STIBNITE_LOG=stderr \
+  curl -s http://93.184.216.34/        # exits 7: connect denied (network_blocked), one JSON line per decision on stderr
+
+# macOS (only for binaries outside SIP, see below)
+DYLD_INSERT_LIBRARIES=$PWD/zig-out/lib/libstibnite_preload.dylib \
+  STIBNITE_POLICY=my.policy ./my-test-binary
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `STIBNITE_POLICY` | Policy file in the `stibnite eval` format below. If it cannot be read or does not parse, the process exits with status 126 and a message naming the line, so a typo never runs a program unsandboxed. Without it the engine defaults apply: network denied, filesystem read-write. |
+| `STIBNITE_LOG` | `stderr` or a file path (opened with `O_APPEND`). Each decision is written as one JSON line: the audit fields described below plus `pid`. |
+| `STIBNITE_CLOCK` | `virtual` makes `clock_gettime(CLOCK_REALTIME)` return the deterministic virtual clock (`epoch`, `tick-ms`). Other clocks are untouched. |
+
+How a call is judged:
+
+- A denied `open`/`openat`/`creat`/`fopen` fails with `EACCES` and creates nothing. A denied `connect` fails with `ECONNREFUSED`. Allowed calls go to the real function (`dlsym(RTLD_NEXT, ...)` on Linux, the `__DATA,__interpose` section on macOS) with the original arguments.
+- Paths are judged as the kernel will see them: relative paths are joined with the real working directory (or, for `openat`, the directory of the descriptor via `/proc/self/fd` or `F_GETPATH`), and symlinks in existing components are resolved with `realpath`, so a link to a denied file is denied. A file that does not exist yet is judged under its resolved parent directory. On macOS this means rules must use resolved paths such as `/private/tmp/**` and `/private/var/folders/**`.
+- Sockets are decoded with the host ABI (an `abi` directive in the policy is overridden). The 0.2.1 rule applies to real connects too: `0.0.0.0`, `::` and `::ffff:0.0.0.0` are judged and logged as `127.0.0.1` / `::1`.
+- The shim is inherited by child processes through the environment, and each process reads the policy at load time.
+
+Limits, stated plainly:
+
+- This is a policy layer for cooperative programs, not a security boundary. Statically linked programs, programs that make raw system calls (Go binaries, for example), `io_uring`, `openat2`, setuid binaries (the loader ignores `LD_PRELOAD`) and calls libc makes internally (for example glibc's DNS resolver opening its own sockets) are not seen. A path can also change between the check and the real open.
+- macOS System Integrity Protection removes `DYLD_INSERT_LIBRARIES` for Apple-signed system binaries (`/bin`, `/usr/bin`, ...), so `/bin/cat` or `/usr/bin/curl` run unsandboxed. Use binaries you built or installed yourself.
+- Only `fopen` among the stdio functions is gated; `freopen` and `fdopen` are not.
+
+`tests/preload_e2e.sh` checks all of this against real programs: on Linux it runs `cat`, `sh` redirections, `date` and `curl` plus two probe programs (one built with `_FORTIFY_SOURCE=2` so it calls `__open_2`) under `LD_PRELOAD`, with allow and deny cases for files, symlinks, `openat` on a descriptor, loopback and `0.0.0.0` connects, the virtual clock and fail-closed policy loading (53 checks). On macOS it runs the probe programs under `DYLD_INSERT_LIBRARIES` (40 checks). CI runs it on Ubuntu x86_64 and macOS arm64; it was also run in a Debian 12 arm64 container.
+
+```bash
+zig build && zig build e2e-bins && sh tests/preload_e2e.sh
+```
 
 ## Exported C-ABI Interface
 
@@ -52,7 +92,7 @@ zig build test
 zig build -Doptimize=ReleaseFast
 ```
 
-`zig build test` runs 46 Zig tests (unit, property, differential and fuzz-style) and then `tests/abi_test.c`. That C program links against the built shared library and checks every export (60 checks) using the host's own `fcntl.h` and `sockaddr` structures.
+`zig build test` runs 48 Zig tests (unit, property, differential and fuzz-style) and then `tests/abi_test.c`. That C program links against the built shared library and checks every export (60 checks) using the host's own `fcntl.h` and `sockaddr` structures.
 
 ## 0.2.1: Network Rules See the Real Destination
 

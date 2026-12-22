@@ -36,11 +36,26 @@ zig build test
 zig build -Doptimize=ReleaseFast
 ```
 
+## 0.3.0: 프리로드 심으로 실제 프로그램 실행
+
+`zig build`는 `libstibnite_preload`(`.so` / `.dylib`)를 함께 만듭니다. 이 심은 `open`, `openat`, `connect`, `creat`, `fopen`, `clock_gettime`(Linux에서는 `open64`, `openat64`, `creat64`, `fopen64`와 `_FORTIFY_SOURCE`용 `__open_2`, `__open64_2`, `__openat_2`, `__openat64_2`도)을 직접 정의하고, 정책 엔진에 판정을 물은 뒤 허용된 호출만 실제 libc 함수로 넘깁니다(Linux는 `dlsym(RTLD_NEXT, ...)`, macOS는 `__DATA,__interpose`).
+
+```bash
+LD_PRELOAD=$PWD/zig-out/lib/libstibnite_preload.so \
+  STIBNITE_POLICY=examples/ci.policy STIBNITE_LOG=stderr curl -s http://93.184.216.34/
+```
+
+- `STIBNITE_POLICY`: `stibnite eval` 형식의 정책 파일. 읽을 수 없거나 문법 오류가 있으면 프로세스가 상태 126으로 종료합니다(fail closed).
+- `STIBNITE_LOG`: `stderr` 또는 파일 경로. 판정마다 JSON 한 줄(감사 필드 + `pid`).
+- `STIBNITE_CLOCK=virtual`: `clock_gettime(CLOCK_REALTIME)`이 가상 시계를 반환합니다.
+- 거부된 파일 열기는 `EACCES`, 거부된 connect는 `ECONNREFUSED`로 실패합니다. 경로는 실제 작업 디렉터리 기준으로 절대 경로화하고 `realpath`로 심볼릭 링크를 따라가 판정합니다(macOS에서는 `/private/tmp/**`처럼 해석된 경로로 규칙을 써야 합니다). `0.0.0.0`과 `::`는 실제 connect에서도 `127.0.0.1`, `::1`로 판정됩니다.
+- 한계: 협조적인 프로그램을 위한 정책 계층이며 보안 경계가 아닙니다. 정적 링크 바이너리, 직접 시스템 콜을 쓰는 프로그램(Go 등), `io_uring`, `openat2`, setuid 바이너리, libc 내부 호출(glibc DNS 리졸버 등)은 보이지 않습니다. macOS SIP는 Apple 서명 시스템 바이너리(`/bin`, `/usr/bin`)에서 `DYLD_INSERT_LIBRARIES`를 제거합니다.
+- `tests/preload_e2e.sh`가 Linux에서 `cat`, `sh`, `date`, `curl`과 프로브 프로그램(53개 검사), macOS에서 프로브 프로그램(40개 검사)을 심 아래에서 실행해 허용과 거부를 모두 확인하며, CI(Ubuntu x86_64, macOS arm64)에서 돌아갑니다.
+
 ## 0.2.1 변경 사항
 
 - Linux, Darwin, BSD에서 미지정 주소(`0.0.0.0`, `::`)로 connect(2)하면 커널이 로컬 호스트로 연결합니다. 0.2.0에서는 `net deny 127.0.0.0/8` 같은 규칙을 `0.0.0.0`, `::`, `::ffff:0.0.0.0`으로 우회할 수 있었습니다. 이제 이 주소들은 `127.0.0.1`과 `::1`로 판정하고 감사 로그에도 그렇게 기록합니다. Winsock은 이런 연결을 거부하므로 `windows` ABI는 그대로입니다.
 - `linux` ABI에서 커널과 마찬가지로 24바이트 `sockaddr_in6`(`sin6_scope_id`가 없는 RFC 2133 레이아웃)를 받아들입니다. 다른 ABI는 여전히 28바이트가 필요합니다.
-- 라이브러리는 `stibnite_intercept_*` 판정 함수를 내보내며, `open`, `connect` 등의 심볼 자체를 정의하지는 않습니다. 프리로드 심(shim)이나 호스트 프로그램이 자체 래퍼에서 이 함수들을 호출해야 합니다.
 
 ## 0.2.0 변경 사항
 

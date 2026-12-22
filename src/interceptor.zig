@@ -7,7 +7,7 @@ pub const pathpolicy = @import("pathpolicy.zig");
 pub const netpolicy = @import("netpolicy.zig");
 pub const audit = @import("audit.zig");
 
-pub const version = "0.2.1";
+pub const version = "0.3.0";
 
 pub const AuditEvent = audit.AuditEvent;
 pub const Reason = audit.Reason;
@@ -203,12 +203,13 @@ pub const HarnessState = struct {
 pub var global_state = HarnessState.init();
 var state_lock = std.atomic.Value(u32).init(0);
 
-fn lock() *HarnessState {
+/// Take the global state lock. Shared with src/preload.zig.
+pub fn lock() *HarnessState {
     while (state_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
     return &global_state;
 }
 
-fn unlock() void {
+pub fn unlock() void {
     state_lock.store(0, .release);
 }
 

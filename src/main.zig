@@ -230,6 +230,7 @@ fn writeEvalJson(out: *std.Io.Writer, state: *const interceptor.HarnessState, st
 test {
     _ = interceptor;
     _ = script;
+    _ = @import("preload.zig");
 }
 
 test "Deterministic virtual time ticks advance predictably" {

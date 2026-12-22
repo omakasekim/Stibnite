@@ -21,6 +21,25 @@ jobs:
           version: 0.17.1
       - run: zig build test
       - run: zig build -Doptimize=ReleaseFast
+      - name: Preload shim end-to-end (cat, sh, date, curl and probes under LD_PRELOAD)
+        run: |
+          zig build e2e-bins -Doptimize=ReleaseFast
+          sh tests/preload_e2e.sh zig-out
       - run: ./zig-out/bin/stibnite eval --policy examples/ci.policy --trace examples/ci.trace --json
       - run: zig fmt --check src build.zig
       - run: python3 .github/scripts/repo_guard.py .
+
+  macos:
+    name: macOS preload shim
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - run: zig build test
+      - name: Preload shim end-to-end (probes under DYLD_INSERT_LIBRARIES)
+        run: |
+          zig build -Doptimize=ReleaseFast
+          zig build e2e-bins -Doptimize=ReleaseFast
+          sh tests/preload_e2e.sh zig-out

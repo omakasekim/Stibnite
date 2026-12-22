@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-22
+
+### Added
+- Real preload shim `libstibnite_preload` (`.so` on Linux, `.dylib` on macOS). It defines `open`, `openat`, `creat`, `fopen`, `connect` and `clock_gettime` (Linux also `open64`, `openat64`, `creat64`, `fopen64`, `__open_2`, `__open64_2`, `__openat_2`, `__openat64_2`), asks the policy engine, and forwards allowed calls to the real function through `dlsym(RTLD_NEXT, ...)` on Linux or a `__DATA,__interpose` section on macOS. Denied opens fail with `EACCES`, denied connects with `ECONNREFUSED`.
+- Configuration through `STIBNITE_POLICY` (the `stibnite eval` policy format; unreadable or invalid policy exits 126), `STIBNITE_LOG` (`stderr` or a file, one JSON audit line per decision with `pid`) and `STIBNITE_CLOCK=virtual` (deterministic `CLOCK_REALTIME`).
+- Paths are judged after resolving them against the real cwd or the `openat` descriptor and following symlinks with `realpath`, so a symlink to a denied file is denied.
+- `tests/preload_e2e.sh` and `zig build e2e-bins`: runs `cat`, `sh`, `date`, `curl` and two probe programs (one with `_FORTIFY_SOURCE=2`) under the shim with allow and deny cases, including `0.0.0.0` / `::` loopback denial. 53 checks on Linux, 40 on macOS; CI runs it on Ubuntu and macOS.
+- Engine entry points for the shim in `src/preload.zig` with 2 new tests (48 Zig tests).
+
+### Changed
+- README: the 0.2.1 note that the library does not define the libc symbols is replaced by documentation of the shim, its environment variables and its limits (static binaries, raw syscalls, libc-internal calls, SIP on macOS).
+- `libstibnite` and its `stibnite_*` C-ABI are unchanged apart from the version string.
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed
