@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-24
 
 ### Fixed
 - Security: creating a file through a dangling symlink inside a writable directory (`out/link -> /elsewhere/new`) was judged by the name of the link, so the target was created outside the allowed tree. Such links are now followed and the target is judged.

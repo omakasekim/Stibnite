@@ -49,7 +49,7 @@ static int connect_v6(const char *ip, uint16_t port) {
 }
 
 int main(void) {
-    CHECK(strcmp(stibnite_version(), "0.3.0") == 0);
+    CHECK(strcmp(stibnite_version(), "0.4.0") == 0);
 
     /* 0.1.0 behaviour is unchanged. */
     stibnite_reset();
