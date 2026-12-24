@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Security: creating a file through a dangling symlink inside a writable directory (`out/link -> /elsewhere/new`) was judged by the name of the link, so the target was created outside the allowed tree. Such links are now followed and the target is judged.
+- Security (macOS): `/System/Volumes/Data/<path>` and `/.vol/<device>/<inode>` name the same files as the ordinary path but did not match its rules. Paths are now taken from the kernel (`getattrlist`, `ATTR_CMN_FULLPATH`).
+- Security: a relative path under a working directory longer than PATH_MAX was judged against the virtual working directory of the policy. It is now denied as `unresolved_dirfd`.
+- Audit log lines could be written into a file of the program: a program that closed or replaced the log descriptor (`closefrom`, `exec 3>file`) and opened its own file received the JSON lines in it. The log lives on a descriptor of 200 or more, its identity is checked before every write, and it is reopened when needed.
+- A child forked while another thread was in an intercepted call could hang forever on the inherited engine lock. The lock is now taken around `fork`.
+- `stibnite` ended in a stack trace when its output was closed; it is now one line and exit status 1.
+
+### Added
+- The virtual clock also covers `time`, `gettimeofday` and Linux `CLOCK_REALTIME_COARSE`.
+- On a libc without the `*64` symbols the shim forwards those calls to the plain functions instead of failing with `ENOSYS`.
+- End-to-end checks for all of the above (Linux 53 -> 61, macOS 40 -> 51).
+
+### Changed
+- README lists calls that are not gated: `unlink`, `rename`, `mkdir`, `truncate`, `sendto`, `sendmsg`, `connectx`, and hard links.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

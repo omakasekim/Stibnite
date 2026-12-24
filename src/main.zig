@@ -22,12 +22,22 @@ pub fn main(init: std.process.Init) !u8 {
     const argv = try init.minimal.args.toSlice(gpa);
     const args: []const []const u8 = if (argv.len > 1) argv[1..] else &.{};
     const code = dispatch(io, gpa, out, err, args) catch |e| blk: {
-        try err.print("error: {s}\n", .{@errorName(e)});
+        err.print("error: {s}\n", .{describe(e)}) catch {};
+        // Nothing more can be written after a failed write.
+        if (e == error.WriteFailed) out.end = 0;
         break :blk 1;
     };
-    try out.flush();
-    try err.flush();
+    out.flush() catch |e| {
+        err.print("error: {s}\n", .{describe(e)}) catch {};
+        err.flush() catch {};
+        return 1;
+    };
+    err.flush() catch {};
     return code;
+}
+
+fn describe(e: anyerror) []const u8 {
+    return if (e == error.WriteFailed) "cannot write the output" else @errorName(e);
 }
 
 fn printUsage(w: *std.Io.Writer) !void {

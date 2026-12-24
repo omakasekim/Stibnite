@@ -26,7 +26,8 @@ pub const Reason = enum {
     invalid_argument,
     /// Path longer than PATH_MAX after joining with the working directory.
     path_too_long,
-    /// openat(2) with a relative path and a directory descriptor whose path is unknown.
+    /// A relative path whose base is unknown: an openat(2) directory descriptor
+    /// without a path or, in the preload shim, an unusable working directory.
     unresolved_dirfd,
     /// Socket address family other than AF_INET, AF_INET6 or AF_UNIX, or a truncated address.
     unsupported_address,

@@ -47,10 +47,10 @@ LD_PRELOAD=$PWD/zig-out/lib/libstibnite_preload.so \
 
 - `STIBNITE_POLICY`: `stibnite eval` 형식의 정책 파일. 읽을 수 없거나 문법 오류가 있으면 프로세스가 상태 126으로 종료합니다(fail closed).
 - `STIBNITE_LOG`: `stderr` 또는 파일 경로. 판정마다 JSON 한 줄(감사 필드 + `pid`).
-- `STIBNITE_CLOCK=virtual`: `clock_gettime(CLOCK_REALTIME)`이 가상 시계를 반환합니다.
-- 거부된 파일 열기는 `EACCES`, 거부된 connect는 `ECONNREFUSED`로 실패합니다. 경로는 실제 작업 디렉터리 기준으로 절대 경로화하고 `realpath`로 심볼릭 링크를 따라가 판정합니다(macOS에서는 `/private/tmp/**`처럼 해석된 경로로 규칙을 써야 합니다). `0.0.0.0`과 `::`는 실제 connect에서도 `127.0.0.1`, `::1`로 판정됩니다.
-- 한계: 협조적인 프로그램을 위한 정책 계층이며 보안 경계가 아닙니다. 정적 링크 바이너리, 직접 시스템 콜을 쓰는 프로그램(Go 등), `io_uring`, `openat2`, setuid 바이너리, libc 내부 호출(glibc DNS 리졸버 등)은 보이지 않습니다. macOS SIP는 Apple 서명 시스템 바이너리(`/bin`, `/usr/bin`)에서 `DYLD_INSERT_LIBRARIES`를 제거합니다.
-- `tests/preload_e2e.sh`가 Linux에서 `cat`, `sh`, `date`, `curl`과 프로브 프로그램(53개 검사), macOS에서 프로브 프로그램(40개 검사)을 심 아래에서 실행해 허용과 거부를 모두 확인하며, CI(Ubuntu x86_64, macOS arm64)에서 돌아갑니다.
+- `STIBNITE_CLOCK=virtual`: `clock_gettime(CLOCK_REALTIME)`, `time`, `gettimeofday`가 가상 시계를 반환합니다.
+- 거부된 파일 열기는 `EACCES`, 거부된 connect는 `ECONNREFUSED`로 실패합니다. 경로는 실제 작업 디렉터리 기준으로 절대 경로화하고 `realpath`로 심볼릭 링크를 따라가 판정합니다(macOS에서는 `/private/tmp/**`처럼 해석된 경로로 규칙을 써야 합니다). `0.0.0.0`과 `::`는 실제 connect에서도 `127.0.0.1`, `::1`로 판정됩니다. 아직 없는 파일을 가리키는 심볼릭 링크는 `O_CREAT`가 만들 대상 경로로, macOS의 `/System/Volumes/Data/...`와 `/.vol/...` 별칭은 실제 경로로 판정하며, 위치를 알 수 없으면 거부합니다.
+- 한계: 협조적인 프로그램을 위한 정책 계층이며 보안 경계가 아닙니다. 정적 링크 바이너리, 직접 시스템 콜을 쓰는 프로그램(Go 등), `io_uring`, `openat2`, setuid 바이너리, libc 내부 호출(glibc DNS 리졸버 등)은 보이지 않습니다. `unlink`, `rename`, `mkdir`, `truncate`처럼 `open` 없이 파일시스템을 바꾸는 호출과 `connect` 없는 전송(`sendto`, `sendmsg`)은 막지 않습니다. macOS SIP는 Apple 서명 시스템 바이너리(`/bin`, `/usr/bin`)에서 `DYLD_INSERT_LIBRARIES`를 제거합니다.
+- `tests/preload_e2e.sh`가 Linux에서 `cat`, `sh`, `date`, `curl`과 프로브 프로그램(61개 검사), macOS에서 프로브 프로그램(51개 검사)을 심 아래에서 실행해 허용과 거부를 모두 확인하며, CI(Ubuntu x86_64, macOS arm64)에서 돌아갑니다.
 
 ## 0.2.1 변경 사항
 
@@ -65,7 +65,7 @@ LD_PRELOAD=$PWD/zig-out/lib/libstibnite_preload.so \
 - 감사 로그: 최근 256건의 판정을 링 버퍼에 기록하며, `stibnite_audit_json`으로 JSON을 내보낼 수 있습니다(snprintf 방식).
 - 새 C-ABI 함수(`stibnite_intercept_openat`, `stibnite_intercept_connect_addr`, `stibnite_add_path_rule`, `stibnite_add_net_rule` 등)와 헤더 `include/stibnite.h`를 추가했습니다. 기존 함수의 이름과 시그니처는 그대로이며, NULL 포인터를 넘기면 -1을 반환합니다. 모든 함수는 스핀락으로 직렬화됩니다.
 - CLI: `stibnite eval --policy examples/ci.policy --trace examples/ci.trace [--json] [--fail-on-deny]`로 트레이스를 정책에 대입해 각 판정을 출력합니다. `--fail-on-deny`를 지정하면 거부된 호출이 있을 때 종료 코드 2를 반환합니다.
-- 테스트: Zig 테스트 44개(속성, 차등, 퍼즈 방식 포함)와, 공유 라이브러리를 링크해 실행하는 C 테스트(`tests/abi_test.c`, 검사 54개)를 추가했습니다.
+- 테스트: 0.2.0 기준 Zig 테스트 44개(속성, 차등, 퍼즈 방식 포함)와, 공유 라이브러리를 링크해 실행하는 C 테스트(`tests/abi_test.c`, 검사 54개)를 추가했습니다.
 
 ## 라이선스
 

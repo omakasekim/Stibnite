@@ -119,6 +119,22 @@ check "fopen w outside writable tree -> EACCES" "err $ERR_ACCES" shim "$PROBE" f
 check "fopen a inside writable tree" "ok" shim "$PROBE" fopen "$W/out/f.txt" a
 check "fortified two-arg open of denied path -> EACCES" "err $ERR_ACCES" shim "$FPROBE" open2 "$W/secret/key" r
 check "fortified two-arg open allowed" "ok" shim "$FPROBE" open2 "$W/pub.txt" r
+ln -s "$W/planted.txt" "$W/out/dangling"
+ln -s ../planted2.txt "$W/out/dangling-relative"
+ln -s "$W/out/later.txt" "$W/out/dangling-inside"
+check "create through a dangling link out of the writable tree -> EACCES" "err $ERR_ACCES" shim "$PROBE" open "$W/out/dangling" c
+check "create through a relative dangling link -> EACCES" "err $ERR_ACCES" shim "$PROBE" open "$W/out/dangling-relative" c
+{ [ ! -e "$W/planted.txt" ] && [ ! -e "$W/planted2.txt" ]; } && ok "denied link targets were not created" || bad "a denied link target was created"
+check "create through a dangling link inside the writable tree" "ok" shim "$PROBE" open "$W/out/dangling-inside" c
+printf 'deny any %s/**\n' "$W/out" >"$W/deep.policy"
+check "unresolvable working directory fails closed" "err $ERR_ACCES" env "$VAR=$LIB" STIBNITE_POLICY="$W/deep.policy" "$PROBE" deep "$W/out" x.txt
+check "log lines never go into a file that reused the log descriptor" "ok size 0" shim "$PROBE" reuse "$W/pub.txt" "$W/out/reused.txt"
+check "fork while other threads open files" "ok" env "$VAR=$LIB" STIBNITE_POLICY="$POLICY" "$PROBE" forks "$W/pub.txt"
+if [ "$OS" = Darwin ]; then
+    check "firmlink alias /System/Volumes/Data is judged as the real path" "err $ERR_ACCES" shim "$PROBE" open "/System/Volumes/Data$W/secret/key" r
+    check "/.vol file id path is judged as the real path" "err $ERR_ACCES" shim "$PROBE" open "/.vol/$(stat -f '%d/%i' "$W/secret/key")" r
+    check "different letter case is judged as the real path" "err $ERR_ACCES" shim "$PROBE" open "$W/SECRET/KEY" r
+fi
 if [ "$OS" = Linux ]; then
     if nm -D "$FPROBE" 2>/dev/null | grep -q '__open\(64\)\?_2'; then
         ok "fortified probe really imports __open_2/__open64_2"
@@ -187,6 +203,7 @@ echo "-- clock, defaults and failure modes"
 POLICY=$W/clock.policy
 printf 'epoch 1772928000\ntick-ms 10\n' >"$POLICY"
 check "virtual CLOCK_REALTIME" "ok 1772928000" env STIBNITE_CLOCK=virtual "$VAR=$LIB" STIBNITE_POLICY="$POLICY" "$PROBE" clock
+check "virtual time() and gettimeofday()" "ok 1772928000 1772928000" env STIBNITE_CLOCK=virtual "$VAR=$LIB" STIBNITE_POLICY="$POLICY" "$PROBE" now
 real_now=$(date +%s)
 got=$(env "$VAR=$LIB" STIBNITE_POLICY="$POLICY" "$PROBE" clock | cut -d' ' -f2)
 [ "${got:-0}" -ge "$real_now" ] && ok "real clock untouched without STIBNITE_CLOCK" || bad "real clock changed ($got < $real_now)"

@@ -17,6 +17,15 @@ fn cspan(p: ?[*:0]const u8) ?[]const u8 {
     return if (p) |ptr| std.mem.span(ptr) else null;
 }
 
+/// The engine lock, for the shim's pthread_atfork handlers and its log.
+pub export fn stibnite_preload_lock() void {
+    _ = interceptor.lock();
+}
+
+pub export fn stibnite_preload_unlock() void {
+    interceptor.unlock();
+}
+
 /// Apply a policy file (the `stibnite eval` format) to the global state.
 /// The shim always judges with the host ABI, so an `abi` directive is
 /// accepted but overridden. On error returns -1 and writes a NUL-terminated
@@ -42,8 +51,9 @@ fn applyPolicy(s: *interceptor.HarnessState, text: []const u8, err_out: []u8) i3
     return 0;
 }
 
-/// Judge an open-family call. `path` should already be resolved to an
-/// absolute path by the shim when possible. `is_openat` != 0 records the
+/// Judge an open-family call. `path` is the absolute path the shim resolved;
+/// a relative path means it could not, and is denied, because the virtual
+/// working directory of the policy says nothing about the real one. `is_openat` != 0 records the
 /// call as openat and makes `dirfd` meaningful. Returns 1 to allow, 0 to
 /// deny. When `log_len` is non-null, one JSON line (with trailing newline)
 /// describing the decision is written to `log_buf` and its length stored
@@ -60,7 +70,11 @@ pub export fn stibnite_preload_decide_open(
 ) i32 {
     const s = interceptor.lock();
     defer interceptor.unlock();
-    const ev = s.decideOpen(cspan(path), flags, if (is_openat != 0) dirfd else null);
+    const fd: ?i32 = if (is_openat != 0) dirfd else null;
+    const p = cspan(path);
+    const relative = if (p) |t| t.len > 0 and t[0] != '/' else false;
+    const at_cwd = fd == null or fd == interceptor.at_fdcwd_linux or fd == interceptor.at_fdcwd_darwin;
+    const ev = if (relative and at_cwd) s.denyUnresolved(p.?, flags, fd) else s.decideOpen(p, flags, fd);
     if (log_len) |l| l.* = renderLine(&ev, pid, if (log_buf) |b| b[0..log_cap] else &.{});
     return @intFromBool(ev.allowed);
 }
@@ -145,6 +159,10 @@ test "preload: open and connect verdicts with JSON log lines" {
     try testing.expect(std.mem.find(u8, log[0..n], "read_only_fs") != null);
     // Relative path under an unknown dirfd fails closed.
     try testing.expectEqual(@as(i32, 0), stibnite_preload_decide_open("x", 0, 9, 1, 1, null, 0, null));
+    // So does one whose working directory the shim could not determine.
+    try testing.expectEqual(@as(i32, 0), stibnite_preload_decide_open("tmp/x", 0, -100, 0, 1, &log, log.len, &n));
+    try testing.expect(std.mem.find(u8, log[0..n], "\"reason\":\"unresolved_dirfd\"") != null);
+    try testing.expectEqual(@as(i32, 0), stibnite_preload_decide_open("tmp/x", 0, -100, 1, 1, null, 0, null));
     try testing.expectEqual(@as(i32, 0), stibnite_preload_decide_open(null, 0, -100, 0, 1, null, 0, null));
 
     // 0.0.0.0 is judged as 127.0.0.1 and hits the loopback deny rule.
@@ -161,6 +179,6 @@ test "preload: open and connect verdicts with JSON log lines" {
     _ = stibnite_preload_decide_open("/tmp/y", 0, -100, 0, 1, &small, small.len, &n);
     try testing.expectEqual(@as(usize, 0), n);
     // Decisions land in the shared audit ring and counters.
-    try testing.expectEqual(@as(u64, 9), interceptor.stibnite_audit_count());
-    try testing.expectEqual(@as(u64, 6), interceptor.stibnite_get_blocked_calls());
+    try testing.expectEqual(@as(u64, 11), interceptor.stibnite_audit_count());
+    try testing.expectEqual(@as(u64, 8), interceptor.stibnite_get_blocked_calls());
 }

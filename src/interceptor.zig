@@ -113,6 +113,17 @@ pub const HarnessState = struct {
         return ev;
     }
 
+    /// Deny an open whose location the caller could not determine (unknown
+    /// directory descriptor, or a working directory without a usable path).
+    pub fn denyUnresolved(self: *HarnessState, path: []const u8, flags: i32, dirfd: ?i32) AuditEvent {
+        var ev = AuditEvent.init(if (dirfd == null) .open else .openat, self.virtual_time_ns);
+        ev.intent = pathpolicy.classifyFlags(self.flag_abi, flags);
+        ev.setTarget(path);
+        deny(&ev, .unresolved_dirfd);
+        self.finish(&ev);
+        return ev;
+    }
+
     fn judgeOpen(self: *const HarnessState, path: ?[]const u8, flags: i32, dirfd: ?i32) AuditEvent {
         var ev = AuditEvent.init(if (dirfd == null) .open else .openat, self.virtual_time_ns);
         ev.intent = pathpolicy.classifyFlags(self.flag_abi, flags);

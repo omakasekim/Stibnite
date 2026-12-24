@@ -11,7 +11,7 @@ A single-source tracing harness and deterministic mocking runtime that injects b
 - Outbound Network Quarantine: Blocks rogue external socket connection attempts while auditing destination endpoints.
 - First-Class C Interop: Built using Zig's native C calling convention (`export fn`), compiling seamlessly to dynamic shared libraries across Linux, macOS, and Windows.
 
-`zig build` produces two libraries. `libstibnite_preload` (`.so` / `.dylib`) is the shim you preload: it defines `open`, `openat`, `connect`, `creat`, `fopen` and `clock_gettime` (plus `open64`, `openat64`, `creat64`, `fopen64` and the `_FORTIFY_SOURCE` entry points `__open_2`, `__open64_2`, `__openat_2`, `__openat64_2` on Linux), asks the policy engine, and forwards allowed calls to the real libc function. `libstibnite` exports the same engine as the `stibnite_intercept_*` decision functions below, for programs that want to embed it.
+`zig build` produces two libraries. `libstibnite_preload` (`.so` / `.dylib`) is the shim you preload: it defines `open`, `openat`, `connect`, `creat`, `fopen`, `clock_gettime`, `time` and `gettimeofday` (plus `open64`, `openat64`, `creat64`, `fopen64` and the `_FORTIFY_SOURCE` entry points `__open_2`, `__open64_2`, `__openat_2`, `__openat64_2` on Linux), asks the policy engine, and forwards allowed calls to the real libc function. `libstibnite` exports the same engine as the `stibnite_intercept_*` decision functions below, for programs that want to embed it.
 
 ## Running Programs Under the Shim (0.3.0)
 
@@ -31,23 +31,24 @@ DYLD_INSERT_LIBRARIES=$PWD/zig-out/lib/libstibnite_preload.dylib \
 | Variable | Meaning |
 | --- | --- |
 | `STIBNITE_POLICY` | Policy file in the `stibnite eval` format below. If it cannot be read or does not parse, the process exits with status 126 and a message naming the line, so a typo never runs a program unsandboxed. Without it the engine defaults apply: network denied, filesystem read-write. |
-| `STIBNITE_LOG` | `stderr` or a file path (opened with `O_APPEND`). Each decision is written as one JSON line: the audit fields described below plus `pid`. |
-| `STIBNITE_CLOCK` | `virtual` makes `clock_gettime(CLOCK_REALTIME)` return the deterministic virtual clock (`epoch`, `tick-ms`). Other clocks are untouched. |
+| `STIBNITE_LOG` | `stderr` or a file path (opened with `O_APPEND` on a high descriptor, and reopened if the program closes or reuses that descriptor, so log lines never land in a file of the program). Each decision is written as one JSON line: the audit fields described below plus `pid`. |
+| `STIBNITE_CLOCK` | `virtual` makes `clock_gettime(CLOCK_REALTIME)`, `time` and `gettimeofday` return the deterministic virtual clock (`epoch`, `tick-ms`; every read advances it by one tick). Other clocks are untouched. |
 
 How a call is judged:
 
 - A denied `open`/`openat`/`creat`/`fopen` fails with `EACCES` and creates nothing. A denied `connect` fails with `ECONNREFUSED`. Allowed calls go to the real function (`dlsym(RTLD_NEXT, ...)` on Linux, the `__DATA,__interpose` section on macOS) with the original arguments.
-- Paths are judged as the kernel will see them: relative paths are joined with the real working directory (or, for `openat`, the directory of the descriptor via `/proc/self/fd` or `F_GETPATH`), and symlinks in existing components are resolved with `realpath`, so a link to a denied file is denied. A file that does not exist yet is judged under its resolved parent directory. On macOS this means rules must use resolved paths such as `/private/tmp/**` and `/private/var/folders/**`.
+- Paths are judged as the kernel will see them: relative paths are joined with the real working directory (or, for `openat`, the directory of the descriptor via `/proc/self/fd` or `F_GETPATH`), and symlinks in existing components are resolved with `realpath`, so a link to a denied file is denied. A file that does not exist yet is judged under its resolved parent directory, and a symlink to a missing file by the target that `O_CREAT` would create. If the location cannot be determined (for example a working directory deeper than PATH_MAX), the open is denied as `unresolved_dirfd`. On macOS the kernel's own full path is used, so `/System/Volumes/Data/...`, `/.vol/<device>/<inode>` and a different letter case are judged as the real file. On macOS this means rules must use resolved paths such as `/private/tmp/**` and `/private/var/folders/**`.
 - Sockets are decoded with the host ABI (an `abi` directive in the policy is overridden). The 0.2.1 rule applies to real connects too: `0.0.0.0`, `::` and `::ffff:0.0.0.0` are judged and logged as `127.0.0.1` / `::1`.
 - The shim is inherited by child processes through the environment, and each process reads the policy at load time.
 
 Limits, stated plainly:
 
-- This is a policy layer for cooperative programs, not a security boundary. Statically linked programs, programs that make raw system calls (Go binaries, for example), `io_uring`, `openat2`, setuid binaries (the loader ignores `LD_PRELOAD`) and calls libc makes internally (for example glibc's DNS resolver opening its own sockets) are not seen. A path can also change between the check and the real open.
+- This is a policy layer for cooperative programs, not a security boundary. Statically linked programs, programs that make raw system calls (Go binaries, for example), `io_uring`, `openat2`, setuid binaries (the loader ignores `LD_PRELOAD`) and calls libc makes internally (for example glibc's DNS resolver opening its own sockets) are not seen. A path can also change between the check and the real open, and a hard link has a name of its own.
+- `filesystem read-only` covers opening files. Calls that change the filesystem without `open` (`unlink`, `rename`, `mkdir`, `truncate`, `chmod`, ...) are not gated, and neither are sends without `connect` (`sendto`, `sendmsg`; on macOS also `connectx`).
 - macOS System Integrity Protection removes `DYLD_INSERT_LIBRARIES` for Apple-signed system binaries (`/bin`, `/usr/bin`, ...), so `/bin/cat` or `/usr/bin/curl` run unsandboxed. Use binaries you built or installed yourself.
 - Only `fopen` among the stdio functions is gated; `freopen` and `fdopen` are not.
 
-`tests/preload_e2e.sh` checks all of this against real programs: on Linux it runs `cat`, `sh` redirections, `date` and `curl` plus two probe programs (one built with `_FORTIFY_SOURCE=2` so it calls `__open_2`) under `LD_PRELOAD`, with allow and deny cases for files, symlinks, `openat` on a descriptor, loopback and `0.0.0.0` connects, the virtual clock and fail-closed policy loading (53 checks). On macOS it runs the probe programs under `DYLD_INSERT_LIBRARIES` (40 checks). CI runs it on Ubuntu x86_64 and macOS arm64; it was also run in a Debian 12 arm64 container.
+`tests/preload_e2e.sh` checks all of this against real programs: on Linux it runs `cat`, `sh` redirections, `date` and `curl` plus two probe programs (one built with `_FORTIFY_SOURCE=2` so it calls `__open_2`) under `LD_PRELOAD`, with allow and deny cases for files, symlinks, `openat` on a descriptor, loopback and `0.0.0.0` connects, the virtual clock and descriptor reuse, forking from a multi-threaded program and fail-closed policy loading (61 checks). On macOS it runs the probe programs under `DYLD_INSERT_LIBRARIES` (51 checks). CI runs it on Ubuntu x86_64 and macOS arm64; it was also run in a Debian 12 arm64 container.
 
 ```bash
 zig build && zig build e2e-bins && sh tests/preload_e2e.sh

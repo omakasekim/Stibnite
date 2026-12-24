@@ -9,16 +9,27 @@
  *   probe fopen PATH MODE
  *   probe connect IP PORT        IPv4 or IPv6 literal
  *   probe clock                  clock_gettime(CLOCK_REALTIME) seconds
+ *   probe now                    time() and gettimeofday() seconds
+ *   probe deep DIR NAME          create NAME below DIR in a directory whose
+ *                                path is longer than PATH_MAX, by relative path
+ *   probe reuse OTHER FILE       close every descriptor above 2, create FILE,
+ *                                open OTHER a few times, report FILE's size
+ *   probe forks FILE             fork while other threads are opening FILE;
+ *                                each child opens FILE too
  *
  * Prints "ok ..." and exits 0, or "err ERRNO strerror" and exits 1. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,6 +49,65 @@ static int mode_flags(const char *m) {
     case 'c': return O_WRONLY | O_CREAT | O_TRUNC;
     default: return O_RDONLY;
     }
+}
+
+static const char *spin_path;
+
+static void *spin(void *arg) {
+    (void)arg;
+    for (;;) {
+        int fd = open(spin_path, O_RDONLY);
+        if (fd >= 0) close(fd);
+    }
+    return NULL;
+}
+
+/* A child that inherits a held lock hangs in open(); SIGALRM ends it. */
+static int forks(const char *path) {
+    pthread_t t;
+    spin_path = path;
+    for (int i = 0; i < 4; i++)
+        if (pthread_create(&t, NULL, spin, NULL) != 0) return report(-1);
+    int hung = 0;
+    for (int i = 0; i < 300 && hung == 0; i++) {
+        pid_t pid = fork();
+        if (pid < 0) return report(-1);
+        if (pid == 0) {
+            alarm(5);
+            int fd = open(path, O_RDONLY);
+            _exit(fd >= 0 ? 0 : 1);
+        }
+        int st = 0;
+        waitpid(pid, &st, 0);
+        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) hung++;
+    }
+    printf(hung ? "err hung child\n" : "ok\n");
+    fflush(stdout);
+    _exit(hung ? 1 : 0);
+}
+
+static int deep(const char *dir, const char *name) {
+    char seg[201];
+    memset(seg, 'd', 200);
+    seg[200] = 0;
+    if (chdir(dir) != 0) return report(-1);
+    for (int i = 0; i < 25; i++) {
+        if (mkdir(seg, 0755) != 0 || chdir(seg) != 0) return report(-1);
+    }
+    return report(open(name, O_WRONLY | O_CREAT, 0644));
+}
+
+static int reuse(const char *other, const char *file) {
+    for (int fd = 3; fd < 4096; fd++) close(fd);
+    int fd[8];
+    for (int i = 0; i < 8; i++) fd[i] = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    /* Also take over high numbers, where a shim might have moved its log. */
+    for (int i = 10; i < 200; i++) dup2(fd[0], i);
+    for (int i = 0; i < 5; i++) (void)!open(other, O_RDONLY);
+    struct stat st;
+    if (fd[0] < 0 || fstat(fd[0], &st) != 0) return report(-1);
+    printf("ok size %lld\n", (long long)st.st_size);
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -87,6 +157,16 @@ int main(int argc, char **argv) {
         int rc = connect(s, (struct sockaddr *)&ss, len);
         close(s);
         return report(rc);
+    }
+    if (strcmp(op, "forks") == 0 && argc == 3) return forks(argv[2]);
+    if (strcmp(op, "deep") == 0 && argc == 4) return deep(argv[2], argv[3]);
+    if (strcmp(op, "reuse") == 0 && argc == 4) return reuse(argv[2], argv[3]);
+    if (strcmp(op, "now") == 0) {
+        struct timeval tv;
+        time_t t = time(NULL);
+        if (gettimeofday(&tv, NULL) != 0) return report(-1);
+        printf("ok %lld %lld\n", (long long)t, (long long)tv.tv_sec);
+        return 0;
     }
     if (strcmp(op, "clock") == 0) {
         struct timespec ts;
