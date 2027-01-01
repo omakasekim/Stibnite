@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Security: with a relative `STIBNITE_POLICY` (as in the README example), a child process started after a `chdir` looked for the policy in its own directory. It exited with status 126, or ran under another file of the same name there. A relative `STIBNITE_LOG` was split over several files in the same way. Both variables are now replaced by absolute paths when the shim loads.
+
+### Changed
+- README: rules need resolved paths on Linux as well, and `mkstemp` and `opendir` are named among the calls libc makes internally.
+- End-to-end checks for relative paths (Linux 61 -> 64).
+
 ## [0.4.0] - 2026-12-24
 
 ### Fixed

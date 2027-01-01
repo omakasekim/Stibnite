@@ -48,9 +48,9 @@ LD_PRELOAD=$PWD/zig-out/lib/libstibnite_preload.so \
 - `STIBNITE_POLICY`: `stibnite eval` 형식의 정책 파일. 읽을 수 없거나 문법 오류가 있으면 프로세스가 상태 126으로 종료합니다(fail closed).
 - `STIBNITE_LOG`: `stderr` 또는 파일 경로. 판정마다 JSON 한 줄(감사 필드 + `pid`).
 - `STIBNITE_CLOCK=virtual`: `clock_gettime(CLOCK_REALTIME)`, `time`, `gettimeofday`가 가상 시계를 반환합니다.
-- 거부된 파일 열기는 `EACCES`, 거부된 connect는 `ECONNREFUSED`로 실패합니다. 경로는 실제 작업 디렉터리 기준으로 절대 경로화하고 `realpath`로 심볼릭 링크를 따라가 판정합니다(macOS에서는 `/private/tmp/**`처럼 해석된 경로로 규칙을 써야 합니다). `0.0.0.0`과 `::`는 실제 connect에서도 `127.0.0.1`, `::1`로 판정됩니다. 아직 없는 파일을 가리키는 심볼릭 링크는 `O_CREAT`가 만들 대상 경로로, macOS의 `/System/Volumes/Data/...`와 `/.vol/...` 별칭은 실제 경로로 판정하며, 위치를 알 수 없으면 거부합니다.
+- 거부된 파일 열기는 `EACCES`, 거부된 connect는 `ECONNREFUSED`로 실패합니다. 경로는 실제 작업 디렉터리 기준으로 절대 경로화하고 `realpath`로 심볼릭 링크를 따라가 판정합니다(규칙도 해석된 경로로 써야 합니다: macOS에서는 `/private/tmp/**`, 대부분의 Linux에서는 `/var/run/**` 대신 `/run/**`). `0.0.0.0`과 `::`는 실제 connect에서도 `127.0.0.1`, `::1`로 판정됩니다. 아직 없는 파일을 가리키는 심볼릭 링크는 `O_CREAT`가 만들 대상 경로로, macOS의 `/System/Volumes/Data/...`와 `/.vol/...` 별칭은 실제 경로로 판정하며, 위치를 알 수 없으면 거부합니다.
 - 한계: 협조적인 프로그램을 위한 정책 계층이며 보안 경계가 아닙니다. 정적 링크 바이너리, 직접 시스템 콜을 쓰는 프로그램(Go 등), `io_uring`, `openat2`, setuid 바이너리, libc 내부 호출(glibc DNS 리졸버 등)은 보이지 않습니다. `unlink`, `rename`, `mkdir`, `truncate`처럼 `open` 없이 파일시스템을 바꾸는 호출과 `connect` 없는 전송(`sendto`, `sendmsg`)은 막지 않습니다. macOS SIP는 Apple 서명 시스템 바이너리(`/bin`, `/usr/bin`)에서 `DYLD_INSERT_LIBRARIES`를 제거합니다.
-- `tests/preload_e2e.sh`가 Linux에서 `cat`, `sh`, `date`, `curl`과 프로브 프로그램(61개 검사), macOS에서 프로브 프로그램(51개 검사)을 심 아래에서 실행해 허용과 거부를 모두 확인하며, CI(Ubuntu x86_64, macOS arm64)에서 돌아갑니다.
+- `tests/preload_e2e.sh`가 Linux에서 `cat`, `sh`, `date`, `curl`과 프로브 프로그램(64개 검사), macOS에서 프로브 프로그램(51개 검사)을 심 아래에서 실행해 허용과 거부를 모두 확인하며, CI(Ubuntu x86_64, macOS arm64)에서 돌아갑니다.
 
 ## 0.2.1 변경 사항
 

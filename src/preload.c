@@ -154,6 +154,13 @@ static int log_is_ours(void) {
     return log_fd >= 0 && fstat(log_fd, &st) == 0 && st.st_dev == log_dev && st.st_ino == log_ino;
 }
 
+/* Child processes read the same variables, possibly after a chdir: a relative
+ * name would then be missing or, worse, name some other file. */
+static void export_absolute(const char *var, const char *value) {
+    char abs[PATH_MAX];
+    if (value[0] != '/' && realpath(value, abs)) (void)setenv(var, abs, 1);
+}
+
 static void init(void) {
     in_shim++;
 #if !defined(__APPLE__)
@@ -193,6 +200,7 @@ static void init(void) {
             if (open_log() != 0) die("cannot open STIBNITE_LOG", strerror(errno));
             /* Keep an absolute name for reopening after a chdir. */
             if (realpath(log_path, abs)) memcpy(log_path, abs, strlen(abs) + 1);
+            export_absolute("STIBNITE_LOG", logp);
         }
     }
     const char *clk = getenv("STIBNITE_CLOCK");
@@ -217,6 +225,7 @@ static void init(void) {
         char err[256] = {0};
         if (stibnite_preload_apply_policy(text, len, err, sizeof err) != 0) die("invalid STIBNITE_POLICY", err);
         free(text);
+        export_absolute("STIBNITE_POLICY", pol);
     }
     in_shim--;
 }

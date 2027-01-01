@@ -149,6 +149,13 @@ if [ "$OS" = Linux ]; then
     expect_rc "sh redirect inside writable tree" 0 shim sh -c "echo hi > '$W/out/sh.txt'"
     expect_rc "sh redirect outside writable tree fails" 2 shim sh -c "echo hi > '$W/sh.txt'"
     [ ! -e "$W/sh.txt" ] && ok "denied sh redirect left no file" || bad "denied sh redirect left a file"
+    # Relative STIBNITE_POLICY and STIBNITE_LOG, and a child started after a chdir.
+    mkdir "$W/other"
+    relative() { (cd "$W" && env "$VAR=$LIB" STIBNITE_POLICY=fs.policy STIBNITE_LOG=relative.jsonl sh -c "cd '$W/other' && cat '$1'"); }
+    check "relative policy file still applies after a chdir" "public data" relative "$W/pub.txt"
+    echo "filesystem read-write" >"$W/other/fs.policy"
+    expect_rc "policy of the same name in the new directory is not used" 1 relative "$W/secret/key"
+    { [ ! -e "$W/other/relative.jsonl" ] && grep -q '"target":"'"$W/secret/key"'"' "$W/relative.jsonl"; } && ok "relative log file stays one file after a chdir" || bad "relative log file was split by a chdir"
 fi
 logged "\"syscall\":\"open\",\"target\":\"$W/secret/key\",\"target_truncated\":false,\"verdict\":\"deny\",\"reason\":\"rule\",\"rule\":1" "open of secret denied by rule 1"
 logged "\"syscall\":\"openat\",\"target\":\"$W/x.txt\",\"target_truncated\":false,\"verdict\":\"deny\",\"reason\":\"read_only_fs\"" "openat create denied as read_only_fs"
